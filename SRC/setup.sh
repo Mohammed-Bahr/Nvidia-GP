@@ -3,8 +3,8 @@
 # Arabic Whisper Flow — one-shot install + run.
 #
 # Installs every host dependency the push-to-talk app needs and sets up the
-# Python environment. The mT5 cleanup model downloads from Hugging Face Hub
-# automatically on first launch. Then runs files/main.py.
+# Python environment. The Whisper checkpoint loads from ../whisper_finetuned;
+# the cleanup pass is rule-based, so no models are downloaded. Then runs main.py.
 #
 # Usage:
 #   ./setup.sh                # install everything, then run the app
@@ -25,7 +25,7 @@ die()  { printf 'ERROR: %s\n' "$1" >&2; exit 1; }
 # 1. System packages
 # ---------------------------------------------------------------------------
 step "Installing system packages (dnf)..."
-sudo dnf install -y python3-devel portaudio-devel ffmpeg ydotool
+sudo dnf install -y python3-devel portaudio-devel ffmpeg ydotool wl-clipboard
 
 # ---------------------------------------------------------------------------
 # 2. ydotool daemon (types the text at the cursor)
