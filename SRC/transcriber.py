@@ -1,57 +1,70 @@
 """
-Loads openai-whisper (torch backend) ONCE at startup and reuses it for
-every recording -- reloading per-request would make each transcription
-take much longer than it needs to.
+Loads Cohere Transcribe Arabic (transformers backend) ONCE at startup and
+reuses it for every recording -- replaces the old openai-whisper backend.
 
-No fine-tuning: this is the stock pretrained checkpoint, run as-is.
+Cohere Transcribe Arabic is a 2B-parameter Conformer encoder-decoder ASR
+model, natively supported in `transformers` (no .pt conversion needed).
+
+IMPORTANT: this is a gated model on Hugging Face. Before this will work:
+  1. Visit https://huggingface.co/CohereLabs/cohere-transcribe-arabic-07-2026
+     while logged in, and accept the terms.
+  2. Log in locally so the download is authorized:
+         huggingface-cli login
+     (paste a token from https://huggingface.co/settings/tokens)
+
+Install:
+    pip install "transformers>=5.4.0" torch huggingface_hub soundfile librosa sentencepiece protobuf accelerate
 """
 import numpy as np
 import torch
-import whisper
+from transformers import AutoProcessor, CohereAsrForConditionalGeneration
 
 import config
 
 
 class Transcriber:
     def __init__(self):
-        self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        self.model_name = config.WHISPER_MODEL
-        self.model = self._load_model(self.model_name, self.device)
+        self.model_name = config.ASR_MODEL
+        self.language = config.ASR_LANGUAGE
+        print(f"[transcriber] loading '{self.model_name}' ...")
+        self.processor = AutoProcessor.from_pretrained(self.model_name)
+        self.model = self._load_model("auto")
+        print(f"[transcriber] ready on {self.model.device}")
 
-    def _load_model(self, name, device):
-        print(f"[transcriber] loading whisper '{name}' on {device} ...")
-        try:
-            model = whisper.load_model(name, device=device)
-            self.device = device
-            print(f"[transcriber] ready on {device}")
-            return model
-        except torch.cuda.OutOfMemoryError:
-            if device == "cuda":
-                print(
-                    f"[transcriber] CUDA out of memory loading '{name}' "
-                    f"(6GB cards can struggle with large models). Falling back to CPU. "
-                    f"Consider AWF_WHISPER_MODEL=medium or a finetuned small for GPU speed."
-                )
-                return self._load_model(name, "cpu")
-            raise
+    def _load_model(self, device_map):
+        return CohereAsrForConditionalGeneration.from_pretrained(
+            self.model_name, device_map=device_map
+        )
 
     def transcribe(self, audio: np.ndarray) -> str:
         if audio.size == 0:
             return ""
         audio = audio.astype(np.float32)
-        fp16 = self.device == "cuda"
         try:
-            result = self.model.transcribe(
-                audio,
-                language=config.WHISPER_LANGUAGE,
-                fp16=fp16,
-                task="transcribe",
-            )
+            return self._run(audio)
         except torch.cuda.OutOfMemoryError:
-            print("[transcriber] CUDA OOM during transcription, retrying on CPU")
+            print("[transcriber] CUDA OOM, retrying on CPU")
             torch.cuda.empty_cache()
-            self.model = self._load_model(self.model_name, "cpu")
-            result = self.model.transcribe(
-                audio, language=config.WHISPER_LANGUAGE, fp16=False, task="transcribe"
-            )
-        return result.get("text", "").strip()
+            self.model = self._load_model("cpu")
+            return self._run(audio)
+
+    def _run(self, audio: np.ndarray) -> str:
+        inputs = self.processor(
+            audio,
+            sampling_rate=config.SAMPLE_RATE,
+            return_tensors="pt",
+            language=self.language,
+        )
+        audio_chunk_index = inputs.get("audio_chunk_index")
+        inputs.to(self.model.device, dtype=self.model.dtype)
+
+        outputs = self.model.generate(**inputs, max_new_tokens=256)
+        text = self.processor.decode(
+            outputs,
+            skip_special_tokens=True,
+            audio_chunk_index=audio_chunk_index,
+            language=self.language,
+        )
+        if isinstance(text, list):
+            text = " ".join(t.strip() for t in text if t)
+        return text.strip()

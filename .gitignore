@@ -12,3 +12,4 @@ MainFiles/
 .venv-1/
 .claude/
 
+.env

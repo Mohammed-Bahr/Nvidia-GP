@@ -1,43 +1,46 @@
 """
-Writes text at wherever the cursor currently has focus.
+Types text at wherever the cursor currently has focus -- Windows
+implementation.
 
-Uses ydotool (uinput-based) instead of xdotool because xdotool only works
-under X11, and Fedora 43's default GNOME session is Wayland. ydotool works
-on both since it injects events at the kernel level.
+The original version shelled out to `ydotool`, which only exists on
+Linux (it injects events via the kernel uinput subsystem). On Windows
+there's no equivalent CLI tool, and simulating Arabic/RTL text one
+keystroke at a time is unreliable across apps. Instead, this copies the
+text to the clipboard and sends Ctrl+V -- the same thing you'd do by
+hand, and the most reliable way to get non-ASCII text into an arbitrary
+Windows app. It restores your previous clipboard contents afterward.
 
-Requires:
-    sudo dnf install ydotool
-    sudo systemctl enable --now ydotool     # starts the ydotoold daemon
+Install:
+    pip install keyboard pyperclip
 """
+import time
 
-import os
-import shutil
-import subprocess
-
-import config
+import keyboard
+import pyperclip
 
 
 def type_text(text: str):
     if not text:
         return
 
-    if shutil.which("ydotool") is None:
-        print("[typer] ydotool not found. Install it with: sudo dnf install ydotool")
-        print(f"[typer] Transcribed text (not typed, printed instead):\n{text}")
-        return
-
-    socket_path = os.environ.get(
-        "YDOTOOL_SOCKET", f"/run/user/{os.getuid()}/.ydotool_socket"
-    )
-    if not os.path.exists(socket_path):
-        print("[typer] ydotool socket not found. Is ydotoold running?")
-        print("[typer] Try: sudo systemctl enable --now ydotool")
-        print(f"[typer] Transcribed text (not typed, printed instead):\n{text}")
-        return
+    try:
+        previous_clipboard = pyperclip.paste()
+    except Exception:
+        previous_clipboard = None  # e.g. clipboard held non-text data
 
     try:
-        subprocess.run(["ydotool", "type", "--", text], check=True)
-    except subprocess.CalledProcessError as e:
-        print(f"[typer] ydotool failed ({e}). Is ydotoold running?")
-        print("[typer] Try: sudo systemctl enable --now ydotool")
+        pyperclip.copy(text)
+    except Exception as e:
+        print(f"[typer] couldn't access the clipboard ({e})")
         print(f"[typer] Transcribed text (not typed, printed instead):\n{text}")
+        return
+
+    time.sleep(0.05)  # let the clipboard settle before pasting
+    keyboard.send("ctrl+v")
+
+    if previous_clipboard is not None:
+        time.sleep(0.2)  # let the target app finish reading the clipboard
+        try:
+            pyperclip.copy(previous_clipboard)
+        except Exception:
+            pass
